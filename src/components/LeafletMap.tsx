@@ -44,7 +44,6 @@ export default function LeafletMap({
     if (!mapContainerRef.current) return;
     if (mapInstanceRef.current) return;
 
-    // Initialize Map with sleek CartoDB Dark Matter or Voyager tiles
     const map = L.map(mapContainerRef.current, {
       center,
       zoom,
@@ -53,14 +52,36 @@ export default function LeafletMap({
       scrollWheelZoom: interactive,
     });
 
-    L.tileLayer(
-      "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
-      {
-        attribution: '&copy; <a href="https://carto.com/">CARTO</a> OpenStreetMap contributors',
-        maxZoom: 19,
-        subdomains: "abcd",
-      }
-    ).addTo(map);
+    // Pilih penyedia tile lewat NEXT_PUBLIC_MAP_TILE: esri (default) | osm | carto.
+    // CARTO sejak ~Agustus 2026 mewajibkan API key (parameter `?key=`), kalau tidak
+    // tile-nya jadi watermark "API KEY REQUIRED".
+    // Default ESRI: gratis, tanpa key, dan tidak memblokir IP demo seperti OSM.
+    const provider = (process.env.NEXT_PUBLIC_MAP_TILE || "esri").toLowerCase();
+    const cartoKey = process.env.NEXT_PUBLIC_CARTO_API_KEY;
+
+    const osmAttribution =
+      '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+    let tileUrl: string;
+    let attribution: string;
+
+    if (provider === "carto" && cartoKey) {
+      tileUrl = `https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${cartoKey}`;
+      attribution = `&copy; <a href="https://carto.com/">CARTO</a> ${osmAttribution}`;
+    } else if (provider === "esri") {
+      tileUrl =
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}";
+      attribution =
+        'Tiles &copy; <a href="https://www.esri.com/">Esri</a>, HERE, Garmin, OpenStreetMap contributors';
+    } else {
+      tileUrl = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+      attribution = osmAttribution;
+    }
+
+    L.tileLayer(tileUrl, {
+      attribution,
+      maxZoom: 19,
+      ...(tileUrl.includes("{s}") ? { subdomains: "abcd" } : {}),
+    }).addTo(map);
 
     const markerGroup = L.layerGroup().addTo(map);
     markersRef.current = markerGroup;

@@ -19,6 +19,12 @@ import {
 } from "@/types";
 import { MOCK_CITY_INCIDENTS, MOCK_DECISION_FOR_JALAN_AMBLAS } from "@/lib/mockData";
 import { INITIAL_AGENT_STATES, runAgentSimulation } from "@/lib/agentSimulation";
+import {
+  createBackendIncident,
+  resolveBackendUrl,
+  subscribeToIncidentStream,
+  updateIncidentStatus,
+} from "@/lib/backendClient";
 import { clearSession, getCurrentSession } from "@/lib/auth";
 
 const INCIDENTS_STORAGE_KEY = "urban-coordinator-incidents-v1";
@@ -43,12 +49,16 @@ export default function Home() {
   const [speedMultiplier, setSpeedMultiplier] = useState(1);
 
   // Backend connection states
-  const [backendUrl, setBackendUrl] = useState("http://localhost:8000");
+  const [backendUrl, setBackendUrl] = useState(
+    process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8000"
+  );
   const [isBackendConnected, setIsBackendConnected] = useState(false);
   const [useLiveBackend, setUseLiveBackend] = useState(false);
   const [isBackendModalOpen, setIsBackendModalOpen] = useState(false);
 
   const cancelSimulationRef = useRef<(() => void) | null>(null);
+  // id laporan frontend -> UUID incident milik backend
+  const backendIdsRef = useRef<Record<string, string>>({});
 
   // Initialize theme, session, and stored incidents on mount
   useEffect(() => {
@@ -75,6 +85,23 @@ export default function Home() {
     } catch {
       // ignore storage errors
     }
+
+    // Auto-detect backend: kalau /health aktif, langsung pakai mode live.
+    // Jadi juri tidak perlu membuka Settings dulu untuk memakai backend asli.
+    const baseUrl = resolveBackendUrl(
+      process.env.NEXT_PUBLIC_BACKEND_URL || undefined
+    );
+    fetch(`${baseUrl}/health`, { headers: { Accept: "application/json" } })
+      .then((res) => {
+        if (res.ok) {
+          setIsBackendConnected(true);
+          setUseLiveBackend(true);
+        }
+      })
+      .catch(() => {
+        setIsBackendConnected(false);
+        setUseLiveBackend(false);
+      });
 
     setMounted(true);
   }, []);
@@ -132,6 +159,29 @@ export default function Home() {
     setIsBackendModalOpen(false);
   };
 
+  const applyDecision = useCallback(
+    (inc: IncidentReport, finalDecision: MultiAgentDecision) => {
+      setDecision(finalDecision);
+      setIsSimulating(false);
+      setIncidentsList((prev) =>
+        prev.map((item) =>
+          item.id === inc.id &&
+          (item.status === "DIPROSES_AGEN" ||
+            item.status === "MENUNGGU_VERIFIKASI")
+            ? {
+                ...item,
+                status: "MENUNGGU_VERIFIKASI",
+                assignedAgencySummary:
+                  finalDecision.primaryAgency?.name ||
+                  item.assignedAgencySummary,
+              }
+            : item
+        )
+      );
+    },
+    []
+  );
+
   const runLocalSimulation = useCallback(
     (targetIncident?: IncidentReport) => {
       const inc = targetIncident || currentIncident;
@@ -140,27 +190,23 @@ export default function Home() {
         {
           onLog: (newLog) => setLogs((prev) => [...prev, newLog]),
           onStateUpdate: (updatedStates) => setAgentStates(updatedStates),
-          onDecisionReady: (finalDecision) => {
-            setDecision(finalDecision);
-            setIsSimulating(false);
-            setIncidentsList((prev) =>
-              prev.map((item) =>
-                item.id === inc.id && item.status === "DIPROSES_AGEN"
-                  ? {
-                      ...item,
-                      status: "MENUNGGU_VERIFIKASI",
-                      assignedAgencySummary: finalDecision.primaryAgency.name,
-                    }
-                  : item
-              )
-            );
-          },
+          onDecisionReady: (finalDecision) => applyDecision(inc, finalDecision),
         },
         speedMultiplier
       );
       cancelSimulationRef.current = cancel;
     },
-    [currentIncident, speedMultiplier]
+    [currentIncident, speedMultiplier, applyDecision]
+  );
+
+  const ensureBackendIncident = useCallback(
+    async (inc: IncidentReport) => {
+      if (!backendIdsRef.current[inc.id]) {
+        backendIdsRef.current[inc.id] = await createBackendIncident(inc, backendUrl);
+      }
+      return backendIdsRef.current[inc.id];
+    },
+    [backendUrl]
   );
 
   const handleStartSimulation = useCallback(
@@ -173,38 +219,58 @@ export default function Home() {
       setDecision(null);
 
       if (useLiveBackend) {
-        const eventSource = new EventSource(
-          `${backendUrl}/api/stream?incident_id=${inc.id}`
-        );
+        let cancelled = false;
+        let closeStream: (() => void) | null = null;
 
-        eventSource.onmessage = (event) => {
-          try {
-            const data = JSON.parse(event.data);
-            if (data.type === "log") {
-              setLogs((prev) => [...prev, data.log]);
-            } else if (data.type === "state_update") {
-              setAgentStates(data.states);
-            } else if (data.type === "decision_ready") {
-              setDecision(data.decision);
-              setIsSimulating(false);
-              eventSource.close();
-            }
-          } catch (e) {
-            console.error("Error parsing SSE event:", e);
-          }
+        cancelSimulationRef.current = () => {
+          cancelled = true;
+          closeStream?.();
         };
 
-        eventSource.onerror = () => {
-          console.warn("SSE connection error. Falling back to internal simulation engine...");
-          eventSource.close();
+        const fallbackToLocal = (reason: string) => {
+          if (cancelled) return;
+          console.warn(`[Backend] ${reason} — beralih ke simulasi lokal.`);
+          setIsBackendConnected(false);
+          setLogs([]);
+          setIsSimulating(true);
           runLocalSimulation(inc);
         };
+
+        (async () => {
+          try {
+            const backendIncidentId = await ensureBackendIncident(inc);
+            if (cancelled) return;
+
+            closeStream = subscribeToIncidentStream(backendIncidentId, backendUrl, {
+              onLog: (newLog) => {
+                if (!cancelled) setLogs((prev) => [...prev, newLog]);
+              },
+              onStates: (updatedStates) => {
+                if (!cancelled) setAgentStates(updatedStates);
+              },
+              onDecision: (finalDecision) => {
+                if (!cancelled) applyDecision(inc, finalDecision);
+              },
+              onError: fallbackToLocal,
+            });
+          } catch (err) {
+            fallbackToLocal(err instanceof Error ? err.message : String(err));
+          }
+        })();
         return;
       }
 
       runLocalSimulation(inc);
     },
-    [currentIncident, isSimulating, useLiveBackend, backendUrl, runLocalSimulation]
+    [
+      currentIncident,
+      isSimulating,
+      useLiveBackend,
+      backendUrl,
+      runLocalSimulation,
+      ensureBackendIncident,
+      applyDecision,
+    ]
   );
 
   const handleSubmitReport = (newReport: IncidentReport) => {
@@ -244,7 +310,7 @@ export default function Home() {
     }, 350);
   };
 
-  const handleApproveDispatch = (incidentId: string) => {
+  const handleApproveDispatch = async (incidentId: string) => {
     setIncidentsList((prev) =>
       prev.map((inc) =>
         inc.id === incidentId
@@ -262,6 +328,68 @@ export default function Home() {
     );
     if (currentIncident.id === incidentId) {
       setCurrentIncident((prev) => ({ ...prev, status: "DISPATCHED" }));
+    }
+
+    // Branch `crud`: catat persetujuan & pengiriman unit di backend.
+    const backendIncidentId = backendIdsRef.current[incidentId];
+    if (!useLiveBackend || !backendIncidentId) return;
+
+    try {
+      await updateIncidentStatus(
+        backendIncidentId,
+        "approved",
+        "Disetujui operator untuk ditindaklanjuti.",
+        session?.name || "operator",
+        backendUrl
+      );
+      await updateIncidentStatus(
+        backendIncidentId,
+        "dispatched",
+        "Unit lapangan diberangkatkan.",
+        session?.name || "operator",
+        backendUrl
+      );
+    } catch (err) {
+      console.warn("[Backend] gagal mencatat status approval:", err);
+    }
+  };
+
+  const handleCompleteIncident = async (incidentId: string) => {
+    const completionNote = "Penanganan di lokasi telah selesai.";
+    setIncidentsList((prev) =>
+      prev.map((inc) =>
+        inc.id === incidentId
+          ? { ...inc, status: "SELESAI", citizenFeedback: completionNote }
+          : inc
+      )
+    );
+    if (currentIncident.id === incidentId) {
+      setCurrentIncident((prev) => ({
+        ...prev,
+        status: "SELESAI",
+        citizenFeedback: completionNote,
+      }));
+    }
+
+    const backendIncidentId = backendIdsRef.current[incidentId];
+    if (!useLiveBackend || !backendIncidentId) return;
+    try {
+      await updateIncidentStatus(
+        backendIncidentId,
+        "in_progress",
+        "Unit mulai menangani insiden di lokasi.",
+        session?.name || "operator",
+        backendUrl
+      );
+      await updateIncidentStatus(
+        backendIncidentId,
+        "resolved",
+        completionNote,
+        session?.name || "operator",
+        backendUrl
+      );
+    } catch (err) {
+      console.warn("[Backend] gagal mencatat penyelesaian insiden:", err);
     }
   };
 
@@ -330,6 +458,7 @@ export default function Home() {
                 onSelectIncident={(inc) => setCurrentIncident(inc)}
                 onSubmitReport={handleSubmitReport}
                 onApproveDispatch={handleApproveDispatch}
+                onCompleteIncident={handleCompleteIncident}
                 agentStates={agentStates}
                 logs={logs}
                 isSimulating={isSimulating}
@@ -421,6 +550,7 @@ export default function Home() {
                   decision={decision}
                   onSelectIncident={(inc) => setCurrentIncident(inc)}
                   onApproveDispatch={handleApproveDispatch}
+                  onCompleteIncident={handleCompleteIncident}
                 />
               </div>
             )}

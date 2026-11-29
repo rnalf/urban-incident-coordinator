@@ -14,6 +14,7 @@ interface LiveDemoSplitViewProps {
   onSelectIncident: (inc: IncidentReport) => void;
   onSubmitReport: (report: IncidentReport) => void;
   onApproveDispatch: (incidentId: string) => void;
+  onCompleteIncident: (incidentId: string) => void;
   agentStates: AgentState[];
   logs: AgentLog[];
   isSimulating: boolean;
@@ -30,6 +31,7 @@ export default function LiveDemoSplitView({
   onSelectIncident,
   onSubmitReport,
   onApproveDispatch,
+  onCompleteIncident,
   agentStates,
   logs,
   isSimulating,
@@ -170,6 +172,7 @@ export default function LiveDemoSplitView({
           decision={decision}
           onSelectIncident={onSelectIncident}
           onApproveDispatch={onApproveDispatch}
+          onCompleteIncident={onCompleteIncident}
         />
       </div>
     </div>

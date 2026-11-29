@@ -28,6 +28,7 @@ interface ExecutiveDashboardProps {
   decision: MultiAgentDecision | null;
   onSelectIncident?: (incident: IncidentReport) => void;
   onApproveDispatch?: (incidentId: string) => void;
+  onCompleteIncident?: (incidentId: string) => void;
 }
 
 export default function ExecutiveDashboard({
@@ -37,6 +38,7 @@ export default function ExecutiveDashboard({
   decision = MOCK_DECISION_FOR_JALAN_AMBLAS,
   onSelectIncident,
   onApproveDispatch,
+  onCompleteIncident,
 }: ExecutiveDashboardProps) {
   const activeDecision = decision || MOCK_DECISION_FOR_JALAN_AMBLAS;
   const [isSPTModalOpen, setIsSPTModalOpen] = useState(false);
@@ -439,21 +441,35 @@ export default function ExecutiveDashboard({
 
             {/* Human-in-the-Loop Action Bar */}
             <div className="mt-5 border-t border-slate-200 pt-4 dark:border-slate-800">
-              {isDispatched ? (
+              {currentIncident.status === "SELESAI" ? (
                 <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3.5 text-center dark:border-emerald-500/30 dark:bg-emerald-500/15">
                   <div className="flex items-center justify-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-300">
                     <CheckCircle2 className="h-4 w-4" />
-                    SURAT TUGAS DISPATCHED & AKTIF
+                    PENANGANAN SELESAI
                   </div>
                   <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">
-                    Disetujui oleh:{" "}
-                    <strong>
-                      {session?.name || "Operator Sentra"} ({session?.nip || "NIP: 19890112..."})
-                    </strong>
+                    Insiden ini telah ditandai selesai ditangani.
                   </p>
-                  <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
-                    Unit Harum-03 telah menerima navigasi otomatis. Pesan WhatsApp terkirim ke warga.
-                  </p>
+                </div>
+              ) : isDispatched ? (
+                <div className="space-y-2">
+                  <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-center dark:border-blue-500/30 dark:bg-blue-500/10">
+                    <div className="flex items-center justify-center gap-2 text-xs font-bold text-blue-800 dark:text-blue-300">
+                      <CheckCircle2 className="h-4 w-4" />
+                      TIM LAPANGAN SEDANG BERTUGAS
+                    </div>
+                    <p className="mt-1 text-[10px] text-slate-600 dark:text-slate-300">
+                      Tandai selesai setelah penanganan di lokasi benar-benar tuntas.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onCompleteIncident?.(currentIncident.id)}
+                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 py-3 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>Tandai Selesai</span>
+                  </button>
                 </div>
               ) : (
                 <div className="space-y-2">

@@ -4,7 +4,7 @@ Sistem antarmuka cerdas berbasis **Next.js 14 (App Router) + TypeScript + Tailwi
 
 ---
 
-## 🚀 Fitur Utama Frontend (Siap Demo Hackathon)
+## 🚀 Fitur Utama Frontend
 
 1. **Panel 1: Portal Laporan Warga (LaporWarga AI)**
    - Form input ramah warga dengan dukungan bahasa non-baku/gaul/daerah.
@@ -12,7 +12,7 @@ Sistem antarmuka cerdas berbasis **Next.js 14 (App Router) + TypeScript + Tailwi
    - Pratinjau foto dengan deteksi objek Computer Vision (Bounding Box).
    - Pemilih koordinat GPS interaktif dengan peta Leaflet.
 
-2. **Panel 2: Live Agent Orchestration Console (Nilai Jual Utama)**
+2. **Panel 2: Live Agent Orchestration Console**
    - Visualisasi alur 4 agen spesialis:
      - **Agen 1: Intake & Multimodal Triage Agent** (Konversi teks bebas ke JSON & Visi Komputer).
      - **Agen 2: Policy & Jurisdiction Reasoning Agent** (Penalaran kewenangan RAG Perda/Kepwal).
@@ -50,34 +50,106 @@ Buka browser di: [http://localhost:3000](http://localhost:3000)
 
 ---
 
-## 🤝 Panduan untuk Teman Backend (FastAPI / LangGraph)
+## 🤝 Integrasi dengan Backend `urban-back` (Express + LangGraph)
 
-Frontend ini sudah dilengkapi dengan **Backend Integration Bridge**:
-- Secara default berjalan dalam mode **Simulasi SSE Bawaan** (dapat didemokan secara offline).
-- Untuk menghubungkan backend teman Anda, klik ikon **Settings (⚙)** di pojok kanan atas navbar dan masukkan URL server backend (misal: `http://localhost:8000`).
+Repo backend: https://github.com/Neptsss/urban-back
 
-### Endpoint yang Diharapkan oleh Frontend:
-1. `GET /health`
-   - Response: `{"status": "ok"}`
-2. `GET /api/stream?incident_id={id}` (Server-Sent Events / SSE)
-   - Mengirim event JSON per baris log:
-     ```json
-     {
-       "type": "log",
-       "log": {
-         "id": "log-1",
-         "agentRole": "triage",
-         "agentName": "Intake Agent",
-         "timestamp": "20:00:10",
-         "type": "thought",
-         "content": "Menganalisis teks warga..."
-       }
-     }
-     ```
-   - Event akhir saat keputusan siap:
-     ```json
-     {
-       "type": "decision_ready",
-       "decision": { ... MultiAgentDecision object ... }
-     }
-     ```
+Backend disertakan di folder `backend/` (branch **`crud`** — generate decision + CRUD + status approval, tanpa database). Pipeline agen identik dengan branch `main`.
+
+Frontend sudah dilengkapi **Backend Integration Bridge** (`src/lib/backendClient.ts`):
+- Default: mode **Simulasi SSE Bawaan** (bisa didemo offline tanpa backend).
+- Saat halaman dibuka, frontend otomatis mengecek `GET /health`. Kalau backend aktif, mode **live langsung aktif** — tidak perlu membuka Settings.
+- Bisa diatur manual juga: login sebagai **petugas** → klik ikon **Settings (⚙)** di sidebar → pilih **"Hubungkan FastAPI Teman"** → isi URL → **Tes Ping** → **Simpan & Tutup**. Pilih **"Simulasi SSE Bawaan"** untuk mematikan backend.
+- URL juga bisa diatur lewat `.env.local`:
+  ```dotenv
+  NEXT_PUBLIC_BACKEND_URL=http://localhost:8000
+  ```
+
+### Alur yang terjadi saat tombol simulasi ditekan
+1. `POST /api/incidents` dengan `{ description, location, latitude, longitude, imageUrl }`.
+2. Backend mengembalikan `{ incident: { id } }` (UUID). ID inilah yang dipakai frontend.
+3. Frontend membuka `GET /api/stream?incident_id=<uuid>` via `EventSource` (SSE).
+4. Event yang dipetakan frontend: `log`, `state_update`, `decision_ready`, `error`
+   (`agent_progress` diabaikan karena frontend punya visualisasi sendiri).
+5. Jika POST/SSE gagal, frontend otomatis **fallback ke simulasi lokal**.
+
+Saat tombol **Approve & Dispatch** ditekan (mode live), frontend mengirim dua PATCH ke backend:
+```http
+PATCH /api/incidents/:id/status  {"status":"approved","note":"...","changedBy":"..."}
+PATCH /api/incidents/:id/status  {"status":"dispatched","note":"...","changedBy":"..."}
+```
+Transisi backend: `awaiting_approval → approved → dispatched`. Untuk laporan yang belum pernah diproses backend, tombol tetap memperbarui UI lokal tanpa error.
+
+Contoh event SSE dari backend:
+```text
+event: message
+data: {"type":"log","log":{"id":"...","agentRole":"triage","agentName":"Triage Agent","timestamp":"...","type":"thought","content":"...","meta":{}}}
+
+```
+
+Event terakhir:
+```text
+event: message
+data: {"type":"decision_ready","decision":{ ...MultiAgentDecision... }}
+
+```
+
+### Menjalankan semuanya
+```bash
+npm run install:all    # install dependency frontend + backend (sekali saja)
+npm run dev:all        # frontend :3000 + backend :8000 dalam satu perintah
+```
+
+Atau manual:
+```bash
+npm run dev            # terminal 1: frontend
+npm run dev:backend    # terminal 2: backend
+```
+
+`npm run dev:all` otomatis membuat `backend/.env` dari `.env.example` bila belum ada, jadi clone segar langsung bisa demo. Ctrl+C menghentikan kedua server sekaligus.
+
+Konfigurasi ada di `backend/.env`:
+```dotenv
+PORT=8000
+GEMINI_API_KEY=key_anda       # dari Google AI Studio
+DEMO_MODE=false               # Gemini dipakai lebih dulu
+CORS_ORIGIN=http://localhost:3000
+```
+
+**Fallback otomatis:** dengan `DEMO_MODE=false`, backend memanggil Gemini `gemini-3.5-flash-lite` lebih dulu. Kalau key expired, kuota habis, atau network error, pipeline otomatis jatuh ke **keputusan demo deterministik** — tidak perlu mengubah `.env` di tengah demo. Log `Fallback demo aktif...` muncul di SSE agar transparan.
+
+Catatan:
+- `@langchain/google-genai` harus menerima key lewat field `apiKey` (sudah diatur di ke-4 agent). Menaruhnya hanya di `.env` tidak cukup.
+- Biarkan `.env` kosong + `DEMO_MODE=true` jika ingin demo offline instan tanpa AI.
+- `.env` tidak ikut ter-commit; siapkan dari `.env.example` di environment deploy.
+
+### Peta / tile map
+
+Peta memakai **Leaflet**. Sejak ~Agustus 2026, tile CARTO (`basemaps.cartocdn.com`) mewajibkan API key dan menampilkan watermark *"API KEY REQUIRED"* kalau tidak ada key.
+
+Pilih penyedia lewat `.env.local` (lalu restart `npm run dev:all`):
+
+```dotenv
+NEXT_PUBLIC_MAP_TILE=esri    # default — Esri World Street Map, gratis, TANPA API key
+# NEXT_PUBLIC_MAP_TILE=osm   # alternatif — OpenStreetMap, tapi bisa kena rate limit / blokir IP
+# NEXT_PUBLIC_MAP_TILE=carto # butuh NEXT_PUBLIC_CARTO_API_KEY
+```
+
+- **`esri` (default):** Esri World Street Map. Gratis, tanpa key, dan paling stabil untuk demo (tidak ada watermark / blokir IP). Pastikan browser terkoneksi internet.
+- **`osm`:** tile OpenStreetMap. Gratis tanpa key, tetapi server publiknya membatasi pemakaian dan bisa memblokir IP (tile jadi gambar *"403 Access blocked"*). Tidak disarankan untuk demo.
+- **`carto` (opsional):** gaya Voyager lebih clean. Daftar key gratis (tanpa kartu kredit) di https://carto.com/basemaps/apikey/, lalu:
+  ```dotenv
+  NEXT_PUBLIC_MAP_TILE=carto
+  NEXT_PUBLIC_CARTO_API_KEY=key_anda_di_sini
+  ```
+  Kode memakai parameter yang benar, `?key=` (bukan `?api_key=`).
+
+Logika pemilihan tile ada di `src/components/LeafletMap.tsx`. Atribusi OpenStreetMap/CARTO/Esri wajib dipertahankan sesuai lisensi.
+
+### Penyesuaian yang dilakukan frontend terhadap payload backend
+- `AgentState.status` `"pending"` → `"idle"` (sesuai tipe `src/types/index.ts`).
+- `timestamp` ISO dari backend → format `HH:mm:ss` untuk terminal log.
+- `rainProbability` (number) → string untuk ditampilkan di dashboard.
+- `citizenResponseDraft.channel` `"Aplikasi"` → `"Aplikasi Lapor"`.
+
+Semua mapping ada di `src/lib/backendClient.ts`.

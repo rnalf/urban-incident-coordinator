@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { X, Server, CheckCircle2, AlertCircle, RefreshCw, Terminal } from "lucide-react";
+import { resolveBackendUrl } from "@/lib/backendClient";
 
 interface BackendConfigModalProps {
   isOpen: boolean;
@@ -32,7 +33,7 @@ export default function BackendConfigModal({
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await fetch(`${backendUrl}/health`, {
+      const res = await fetch(`${resolveBackendUrl(backendUrl)}/health`, {
         method: "GET",
         headers: { Accept: "application/json" },
       });
