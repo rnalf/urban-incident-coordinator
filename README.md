@@ -2,6 +2,8 @@
 
 Sistem antarmuka cerdas berbasis **Next.js 14 (App Router) + TypeScript + Tailwind CSS + Leaflet.js** untuk mengorkestrasi 4 agen AI otonom dalam penanganan aduan masyarakat dan insiden perkotaan.
 
+> **Catatan:** Repo ini berisi frontend TypeScript (Next.js) dan backend JavaScript (Express + LangGraph) di folder `backend/`.
+
 ---
 
 ## 🚀 Fitur Utama Frontend
